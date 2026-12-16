@@ -98,7 +98,7 @@ class CSULibrary(object):
         '''
         做任何操作前都要先登录以获得cookie
         '''
-        url1 = "https://libzw.csu.edu.cn/cas/index.php"
+        url1 = "https://libzw.csu.edu.cn/h5/index.html"
         params1 = {
             "callback": "https://libzw.csu.edu.cn/home/web/f_second"
         }
