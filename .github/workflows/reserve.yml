@@ -38,27 +38,64 @@ jobs:
           if not user or not password:
               report('配置缺失：请检查 USER 和 PWD 是否已设置。')
           logging.disable(logging.CRITICAL)
-          stage = '加载依赖或座位配置'
+          stage = '加载依赖'
+          def reason(exc):
+              if stage == '加载依赖':
+                  return '依赖导入失败'
+              if stage == '读取配置':
+                  return '请检查校区、座位编号和座位表'
+              if isinstance(exc, requests.Timeout):
+                  return '请求超时，结果未知'
+              if isinstance(exc, requests.ConnectionError):
+                  return '网络连接失败'
+              if isinstance(exc, requests.exceptions.JSONDecodeError):
+                  return '响应不是有效 JSON'
+              if isinstance(exc, requests.RequestException):
+                  return '网络请求异常'
+              if stage == '核对登录结果' and isinstance(exc, KeyError):
+                  return '未取得登录凭证，不能确认登录成功'
+              if stage == '读取可预约日期' and isinstance(exc, IndexError):
+                  return '日期列表项不足，无法选取次日时段'
+              if stage == '登录' and isinstance(exc, (TypeError, AttributeError, KeyError)):
+                  return '登录页面或字段与脚本预期不符'
+              if isinstance(exc, (TypeError, KeyError, IndexError)):
+                  return '数据结构与脚本预期不符'
+              if stage == '提交预约或读取结果' and type(exc) is Exception:
+                  text = str(exc)
+                  if any(s in text for s in ('已有预约', '已经预约', '重复预约', '已存在预约')):
+                      return '提示已有预约或重复预约'
+                  if any(s in text for s in ('座位已被', '已被预约', '已被占用')):
+                      return '提示座位已被占用'
+                  return '预约未获通过，原因未分类'
+              return '未分类异常'
+
           try:
               with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                  import requests
                   from helper import CSULibrary
-                  client = CSULibrary(user, password)
+
+                  class DiagnosticClient(CSULibrary):
+                      def login(self):
+                          global stage
+                          stage = '登录'
+                          result = super().login()
+                          stage = '核对登录结果'
+                          return result
+
+                      def getBookTimeId(self, i):
+                          global stage
+                          stage = '读取可预约日期'
+                          result = super().getBookTimeId(i)
+                          stage = '提交预约或读取结果'
+                          return result
+
+                  stage = '读取配置'
+                  client = DiagnosticClient(user, password)
                   if not client.seatid:
-                      report('未配置座位。')
-                  stage = '登录或提交预约'
+                      raise ValueError()
+                  stage = '准备预约'
                   client.reserve()
           except Exception as exc:
-              text = str(exc)
-              if stage == '加载依赖或座位配置':
-                  report('加载失败：请检查依赖、校区和座位编号。')
-              if any(s in text for s in ('已有预约', '已经预约', '重复预约', '已存在预约')):
-                  report('系统提示已有预约或重复预约，请核对原记录。')
-              if any(s in text for s in ('座位已被', '已被预约', '已被占用')):
-                  report('系统提示座位已被占用。')
-              if isinstance(exc, KeyError) and exc.args == ('access_token',):
-                  report('未取得登录凭证，无法确认登录成功。')
-              if any(s in text for s in ('timed out', 'Connection refused', 'Max retries exceeded')):
-                  report('网络连接异常，结果未知，请先查看官方预约记录。')
-              report('未能确认预约成功，请先查看官方预约记录。')
+              report(f'【{stage}】{reason(exc)}。请核对官方预约记录。')
           report('接口返回预约成功，请以官方预约记录为准。', False)
           PY
