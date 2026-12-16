@@ -44,6 +44,8 @@ jobs:
                   return '依赖导入失败'
               if stage == '读取配置':
                   return '请检查校区、座位编号和座位表'
+              if isinstance(exc, PageError):
+                  return str(exc)
               if isinstance(exc, requests.Timeout):
                   return '请求超时，结果未知'
               if isinstance(exc, requests.ConnectionError):
@@ -72,7 +74,7 @@ jobs:
           try:
               with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                   import requests
-                  from helper import CSULibrary
+                  from helper import CSULibrary, PageError
 
                   class DiagnosticClient(CSULibrary):
                       def login(self):
