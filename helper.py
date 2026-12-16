@@ -51,6 +51,31 @@ def getAesString(data, key, iv):
     return cipher_b64
 
 
+class PageError(Exception):
+    """Only use fixed, non-sensitive diagnostic messages."""
+
+
+def checked_page(session, url, params):
+    for _ in range(6):
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != 'https' or parsed.netloc not in ('libzw.csu.edu.cn', 'ca.csu.edu.cn'):
+            raise PageError('已阻止非 HTTPS 或未确认域名的跳转')
+        response = session.get(url, params=params, timeout=(5, 15), allow_redirects=False)
+        if response.is_redirect:
+            url = urllib.parse.urljoin(response.url, response.headers['Location'])
+            params = None
+            continue
+        if response.status_code != 200:
+            raise PageError('页面请求失败，HTTP %d' % response.status_code)
+        mime = response.headers.get('Content-Type', '').split(';')[0].strip().lower()
+        if mime not in ('text/html', 'application/xhtml+xml'):
+            raise PageError('响应不是 HTML 页面')
+        if not response.text.strip():
+            raise PageError('返回页面为空')
+        return response
+    raise PageError('页面跳转次数过多')
+
+
 class CSULibrary(object):
 
     def __init__(self, userid, password):
@@ -73,17 +98,23 @@ class CSULibrary(object):
         '''
         做任何操作前都要先登录以获得cookie
         '''
-        url1 = "http://libzw.csu.edu.cn/cas/index.php"
+        url1 = "https://libzw.csu.edu.cn/cas/index.php"
         params1 = {
-            "callback": "http://libzw.csu.edu.cn/home/web/f_second"
+            "callback": "https://libzw.csu.edu.cn/home/web/f_second"
         }
-        response1 = self.client.get(url1, params=params1)
+        response1 = checked_page(self.client, url1, params1)
 
         soup = BeautifulSoup(response1.text, 'html.parser')
-        salt = soup.find('input', id="pwdEncryptSalt")['value']
-        execution = soup.find('input', id="execution")['value']
+        if soup.find('form') is None:
+            raise PageError('页面没有静态表单，未提交登录信息')
+        fields = [soup.find('input', id=key) for key in ('pwdEncryptSalt', 'execution')]
+        if any(not field or not field.get('value', '').strip() for field in fields):
+            raise PageError('旧版表单字段缺失或为空，未提交登录信息')
+        salt, execution = (field['value'] for field in fields)
 
-        url2 = urllib.parse.unquote(response1.url)
+        url2 = response1.url
+        if urllib.parse.urlsplit(url2).netloc != 'ca.csu.edu.cn':
+            raise PageError('未到达预期认证站点，未提交登录信息')
         data2 = {
             'username': self.userid,
             'password': getAesString(randomString(64)+self.password, salt, randomString(16)),
@@ -94,7 +125,14 @@ class CSULibrary(object):
             'lt': '',
             'execution': execution
         }
-        response2 = self.client.post(url2, data=data2)
+        response2 = self.client.post(url2, data=data2, timeout=(5, 15), allow_redirects=False)
+        if response2.status_code in (302, 303):
+            location = response2.headers.get('Location')
+            if not location:
+                raise PageError('认证响应缺少跳转地址')
+            checked_page(self.client, urllib.parse.urljoin(url2, location), None)
+        elif response2.status_code != 200:
+            raise PageError('认证响应状态异常，HTTP %d' % response2.status_code)
 
     def reserve(self):
         '''
@@ -106,10 +144,10 @@ class CSULibrary(object):
             'access_token']
 
         for i in range(0, len(self.seatid)):
-            url = "http://libzw.csu.edu.cn/api.php/spaces/" + \
+            url = "https://libzw.csu.edu.cn/api.php/spaces/" + \
                 str(self.seatid[i])+"/book"
             headers = {
-                'Referer': 'http://libzw.csu.edu.cn/home/web/seat/area/1'
+                'Referer': 'https://libzw.csu.edu.cn/home/web/seat/area/1'
             }
             data = {
                 'access_token': access_token,
@@ -130,9 +168,9 @@ class CSULibrary(object):
         '''
         获取正在使用中的座位或研讨间,返回内容较为复杂,建议自己发包自行查看response
         '''
-        url = "http://libzw.csu.edu.cn/api.php/currentuse"
+        url = "https://libzw.csu.edu.cn/api.php/currentuse"
         headers = {
-            "Referer": "http://libzw.csu.edu.cn/home/web/seat/area/1"
+            "Referer": "https://libzw.csu.edu.cn/home/web/seat/area/1"
         }
         params = {
             "user": self.userid
@@ -149,9 +187,9 @@ class CSULibrary(object):
         该函数返回今天和明天的bookTimeId
         :param i: area是一个区域数组,i指示我们获取第几位元素的bookTimeId
         '''
-        url = "http://libzw.csu.edu.cn/api.php/v3areadays/"+str(self.area[i])
+        url = "https://libzw.csu.edu.cn/api.php/v3areadays/"+str(self.area[i])
         headers = {
-            'Referer': 'http://libzw.csu.edu.cn/home/web/seat/area/1'
+            'Referer': 'https://libzw.csu.edu.cn/home/web/seat/area/1'
         }
         response = self.client.get(url, headers=headers)
         return response.json()["data"]["list"][0]["id"], response.json()["data"]["list"][1]["id"]
